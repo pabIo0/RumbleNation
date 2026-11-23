@@ -27,7 +27,7 @@ COR_DESTAQUE = (255, 200, 50)
 COR_DESATIVADO = (130, 130, 130)
 
 # Inteligência artificial
-TIPOS_DO_MENU = [TipoJogador.HUMANO, TipoJogador.MINIMAX, TipoJogador.ALFA_BETA]
+TIPOS_DO_MENU = [TipoJogador.HUMANO, TipoJogador.MINIMAX, TipoJogador.ALFA_BETA, TipoJogador.Q_LEARNING]
 NIVEL_MAXIMO = 20
 ATRASO_IA_MS = 600 # pausa mínima entre jogadas da IA, para dar tempo de acompanhar a partida
 
@@ -36,7 +36,8 @@ class InterfaceJogo:
     Controlador Pygame. Não conhece regras nem a estrutura da árvore:
       - cada clique é traduzido pelo motor em uma Jogada (jogada_de_alocacao, jogada_de_carta, ...);
       - na vez de uma IA, a jogada vem de ia.escolher_jogada(), calculada numa thread para a janela
-        não travar enquanto a busca roda;
+        não travar enquanto a busca roda (o Q-Learning não faz busca: só consulta a tabela treinada,
+        que é carregada uma vez, quando o programa abre);
       - toda Jogada (humana ou da IA) passa por um único método, _executar_jogada(), que chama navegador.jogar();
       - voltar, salvar e carregar também são pedidos ao navegador.
     """
@@ -57,6 +58,9 @@ class InterfaceJogo:
         }
 
         self.assets = self._carregar_assets()
+        # Q-Learning (etapa 4): a tabela treinada (tabela_q.json) é carregada aqui, uma vez só. Sem o
+        # arquivo, a opção fica desativada no menu e o texto diz como treinar.
+        self.q_learning_pronto, self.texto_q_learning = ia.carregar_q_learning()
         # Quem controla cada jogador (escolhido no menu; continua valendo entre uma partida e outra)
         self.participantes = {1: Participante(TipoJogador.HUMANO, 3), 2: Participante(TipoJogador.ALFA_BETA, 3)}
         self.resultados_ia = queue.Queue() # a thread da IA entrega a decisão por aqui
@@ -311,11 +315,11 @@ class InterfaceJogo:
         controles = {}
         for jogador, y in ((1, 462), (2, 506)):
             for i, tipo in enumerate(TIPOS_DO_MENU):
-                controles[("tipo", jogador, tipo)] = pygame.Rect(200 + i * 134, y, 128, 36)
-            controles[("nivel", jogador, -1)] = pygame.Rect(706, y, 36, 36)
-            controles[("nivel", jogador, +1)] = pygame.Rect(806, y, 36, 36)
-        controles[("partida", 0, 18)] = pygame.Rect(150, 568, 340, 50)
-        controles[("partida", 0, 36)] = pygame.Rect(510, 568, 340, 50)
+                controles[("tipo", jogador, tipo)] = pygame.Rect(160 + i * 134, y, 128, 36)
+            controles[("nivel", jogador, -1)] = pygame.Rect(760, y, 36, 36)
+            controles[("nivel", jogador, +1)] = pygame.Rect(860, y, 36, 36)
+        controles[("partida", 0, 18)] = pygame.Rect(110, 568, 380, 50)
+        controles[("partida", 0, 36)] = pygame.Rect(510, 568, 380, 50)
         return controles
 
     def _clique_no_menu(self, pos):
@@ -325,8 +329,11 @@ class InterfaceJogo:
             if acao == "partida":
                 self._nova_partida(valor)
             elif acao == "tipo":
-                self.participantes[jogador].tipo = valor
-            elif acao == "nivel" and self.participantes[jogador].e_ia():
+                if valor == TipoJogador.Q_LEARNING and not self.q_learning_pronto:
+                    self.mensagem_aviso = self.texto_q_learning  # sem a tabela treinada, o Q-Learning não joga
+                else:
+                    self.participantes[jogador].tipo = valor
+            elif acao == "nivel" and self.participantes[jogador].usa_nivel():
                 novo = self.participantes[jogador].nivel + valor
                 self.participantes[jogador].nivel = max(1, min(NIVEL_MAXIMO, novo))
             return
@@ -508,31 +515,38 @@ class InterfaceJogo:
         self.tela.blit(t_rend, t_rend.get_rect(center=rect.center))
 
     def _desenhar_menu(self):
-        """Escolha de quem joga (Humano, Minimax ou Alfa-Beta), do nível de cada IA e do tamanho da partida."""
+        """
+        Escolha de quem joga (Humano, Minimax, Alfa-Beta ou Q-Learning), do nível de cada IA de busca
+        e do tamanho da partida. O Q-Learning não tem nível: joga pela tabela treinada.
+        """
         controles = self._controles_do_menu()
-        painel = pygame.Surface((720, 104), pygame.SRCALPHA)
+        painel = pygame.Surface((800, 104), pygame.SRCALPHA)
         painel.fill((0, 0, 0, 150))
-        self.tela.blit(painel, (140, 452))
+        self.tela.blit(painel, (100, 452))
 
         for jogador, cor, y in ((1, COR_JOGADOR_1, 480), (2, COR_JOGADOR_2, 524)):
             participante = self.participantes[jogador]
             t_jog = self.fontes['botao'].render(f"J{jogador}", True, cor)
-            self.tela.blit(t_jog, t_jog.get_rect(center=(172, y)))
+            self.tela.blit(t_jog, t_jog.get_rect(center=(132, y)))
             for tipo in TIPOS_DO_MENU:
+                disponivel = tipo != TipoJogador.Q_LEARNING or self.q_learning_pronto
                 self._desenhar_botao(controles[("tipo", jogador, tipo)], ia.NOMES_TIPO[tipo], self.fontes['aviso'],
-                                     selecionado=participante.tipo == tipo)
-            ativo = participante.e_ia()
+                                     selecionado=participante.tipo == tipo, ativo=disponivel)
+            ativo = participante.usa_nivel()  # só o Minimax e o Alfa-Beta têm nível de antecipação
             t_nivel = self.fontes['aviso'].render("Nível", True, COR_BRANCA if ativo else COR_DESATIVADO)
-            self.tela.blit(t_nivel, t_nivel.get_rect(midright=(698, y)))
+            self.tela.blit(t_nivel, t_nivel.get_rect(midright=(752, y)))
             self._desenhar_botao(controles[("nivel", jogador, -1)], "-", self.fontes['botao'], ativo=ativo)
             self._desenhar_botao(controles[("nivel", jogador, +1)], "+", self.fontes['botao'], ativo=ativo)
             t_valor = self.fontes['botao'].render(str(participante.nivel) if ativo else "-", True, COR_BRANCA if ativo else COR_DESATIVADO)
-            self.tela.blit(t_valor, t_valor.get_rect(center=(774, y)))
+            self.tela.blit(t_valor, t_valor.get_rect(center=(828, y)))
 
         self._desenhar_botao(controles[("partida", 0, 18)], "Partida Rápida (18)", self.fontes['botao'])
         self._desenhar_botao(controles[("partida", 0, 36)], "Partida Completa (36)", self.fontes['botao'])
         self._desenhar_texto_caixa("L: carregar a última árvore salva   |   Espaço: pausar ou continuar a IA", self.fontes['status'], COR_BRANCA, (500, 674))
-        if self.mensagem_aviso: self._desenhar_texto_caixa(self.mensagem_aviso, self.fontes['aviso'], (255, 100, 100), (500, 643))
+        if self.mensagem_aviso:
+            self._desenhar_texto_caixa(self.mensagem_aviso, self.fontes['aviso'], (255, 100, 100), (500, 643))
+        elif self.q_learning_pronto:
+            self._desenhar_texto_caixa(f"Q-Learning: {self.texto_q_learning}", self.fontes['status'], COR_DESTAQUE, (500, 643))
 
     def _desenhar_info_ia(self):
         """Linha abaixo do título 'Jogador X': o tempo médio de execução do algoritmo e nível do jogador da vez."""

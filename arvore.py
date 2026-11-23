@@ -72,7 +72,8 @@ class NoArvore:
         :var filhos: Arestas que saem deste nó: {chave_da_jogada: {"id": id_filho, "jogada": {...}}}.
         :var expandido: True quando a partida real chegou a este estado e o nível abaixo foi gerado.
         :var decisao: Se uma IA escolheu a jogada neste estado, o resumo da busca (algoritmo, nível,
-                      valor minimax, jogada escolhida, nós visitados, tempo...). None nos outros nós.
+                      valor minimax, jogada escolhida, nós visitados, tempo...) ou, para o Q-Learning,
+                      da consulta à tabela (valor Q de cada ação). None nos outros nós.
         """
         self.estado = _normalizar(estado)
         self.id_no = gerar_hash(self.estado)
@@ -325,7 +326,8 @@ class ArvoreDeEstados:
     def exportar_graphviz(self, caminho_arquivo=ARQUIVO_ARVORE + ".dot"):
         """
         Gera o arquivo .dot. Cada caixa mostra o texto da jogada, o valor da heurística (h) e, nos
-        nós onde uma IA decidiu, o algoritmo, o nível e o valor minimax encontrado (v).
+        nós onde uma IA decidiu, o algoritmo, o nível e o valor minimax encontrado (v); para o
+        Q-Learning, que não tem nível, o valor Q da jogada escolhida.
         O caminho jogado fica com setas mais grossas e alinhado em uma coluna (group),
         o que mostra o caminho escolhido no meio das previsões de 1 nível.
         O estado que encerrou a partida aponta para um nó "Final da Partida".
@@ -387,7 +389,10 @@ def _texto_do_no(no):
         linhas.append(f"h = {_com_sinal(no.heuristica)}")
     if no.decisao is not None:
         decisao = no.decisao
-        linhas.append(f"{decisao['algoritmo']} nível {decisao['nivel']}: v = {_com_sinal(decisao['valor'])}")
+        if decisao.get("texto"):  # a decisão já traz a sua linha pronta (o Q-Learning, que não tem nível)
+            linhas.append(decisao["texto"])
+        else:
+            linhas.append(f"{decisao['algoritmo']} nível {decisao['nivel']}: v = {_com_sinal(decisao['valor'])}")
     return "\n".join(linhas)
 
 

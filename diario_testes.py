@@ -1,8 +1,10 @@
 """
-Diário de testes da etapa 3. São dois tipos de teste, e os dois deixam os números prontos para o relatório:
+Diário de testes das etapas 3 e 4. São três tipos de teste, e todos deixam os números prontos para o relatório:
   1. Tempo por jogada (o padrão): mede o tempo de execução do Minimax e do Alfa-Beta nível a nível, até
      descobrir o limite de viabilidade de cada um.
   2. Partidas IA x IA (--partidas): joga partidas completas entre duas IAs e anota o placar final.
+  3. Q-learning contra Minimax e Alfa-Beta (--qlearning, etapa 4): partidas completas do Q-learning, com a
+     tabela treinada (tabela_q.json), contra o Minimax e o Alfa-Beta em vários níveis, sementes e lados.
 
 Como os testes de tempo funcionam:
   - São três posições fixas da mesma partida (36 tropas, semente 123), sempre no começo de um turno:
@@ -25,6 +27,16 @@ Como as partidas IA x IA funcionam:
   - Cada partida anota o placar final (pontos do J1 x pontos do J2), o número de jogadas e o tempo de
     busca de cada IA. Os placares não dependem da máquina; os tempos, sim.
 
+Como os confrontos do Q-learning funcionam (--qlearning):
+  - A tabela treinada é carregada uma vez e joga congelada: ε = 0 (nada é sorteado) e sem atualizar.
+    O Q-learning não tem nível: não faz busca, só consulta a tabela.
+  - Q-learning contra o Alfa-Beta em cada nível escolhido, como J1 e como J2, nas sementes 123, 124, ...
+  - Q-learning contra o Minimax nos mesmos níveis (até o nível 8), só na semente 123 e nos dois lados:
+    no mesmo nível, o Minimax e o Alfa-Beta escolhem as mesmas jogadas, então as partidas têm que ser
+    iguais às do Alfa-Beta (só o tempo muda).
+  - As partidas são jogadas da mais rápida para a mais demorada: se a bateria for interrompida, os
+    níveis mais baixos já estão completos.
+
 Rodar:  python diario_testes.py               (pergunta o limite; Enter = 60 s)
         python diario_testes.py --limite 300  (mede níveis mais altos, mas demora bem mais)
         python diario_testes.py --teste alfabeta 14         (só um teste: Alfa-Beta nível 14 na posição do início)
@@ -32,6 +44,8 @@ Rodar:  python diario_testes.py               (pergunta o limite; Enter = 60 s)
         Os testes avulsos são anotados em testes_avulsos.csv (cada execução acrescenta uma linha por teste).
         python diario_testes.py --partidas                          (pergunta os níveis e quantas sementes)
         python diario_testes.py --partidas 2 4 6 8 10 --sementes 3  (níveis das IAs e número de sementes)
+        python diario_testes.py --qlearning                         (Q-learning: pergunta os níveis e as sementes)
+        python diario_testes.py --qlearning 1 2 3 4 --sementes 100  (níveis do Minimax e do Alfa-Beta, e sementes)
 
 Durante um teste de tempo, Ctrl+C desiste daquele teste e passa para o próximo algoritmo ou posição.
 Durante uma partida, Ctrl+C interrompe a partida: dá para pular só ela ou finalizar com as que já terminaram.
@@ -40,6 +54,8 @@ O resultado aparece na tela e fica salvo em dois arquivos, na pasta de onde o Py
     resultado_testes.csv     planilha para o Excel (separador ';' e vírgula decimal), com uma tabela em segundos para gráficos
     resultado_partidas.txt   o mesmo texto, para as partidas IA x IA
     resultado_partidas.csv   a mesma planilha, para as partidas IA x IA
+    resultado_qlearning.txt  o mesmo texto, para os confrontos do Q-learning
+    resultado_qlearning.csv  a mesma planilha, para os confrontos do Q-learning
 """
 import csv
 import os
@@ -48,7 +64,7 @@ import sys
 from datetime import datetime
 
 from logica_jogo import LogicaJogo
-from ia import TipoJogador, NOMES_TIPO, escolher_jogada, formatar_tempo, formatar_inteiro
+from ia import TipoJogador, NOMES_TIPO, escolher_jogada, formatar_tempo, formatar_inteiro, carregar_q_learning
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(errors="replace")  # Evita erro com 'µ' e '—' em consoles antigos
@@ -58,6 +74,8 @@ ARQUIVO_CSV = "resultado_testes.csv"
 ARQUIVO_AVULSOS = "testes_avulsos.csv"
 ARQUIVO_PARTIDAS = "resultado_partidas.txt"
 ARQUIVO_PARTIDAS_CSV = "resultado_partidas.csv"
+ARQUIVO_QLEARNING = "resultado_qlearning.txt"
+ARQUIVO_QLEARNING_CSV = "resultado_qlearning.csv"
 LIMITE_PADRAO_S = 60.0
 FAIXAS = [(1.0, "Jogável (até 1 s)"), (10.0, "Aceitável (até 10 s)"), (60.0, "Lento (até 60 s)")]
 LIMITE_INVIAVEL_S = 60.0           # acima disso a jogada é lenta demais para jogar
@@ -74,6 +92,10 @@ PRIMEIRA_SEMENTE = 123          # a mesma dos testes de tempo; as outras semente
 NIVEIS_PARTIDAS = (2, 4, 6, 8)  # níveis das IAs quando nenhum é escolhido
 SEMENTES_PARTIDAS = 5           # número de sementes quando nenhum é escolhido
 NIVEL_MAXIMO_MINIMAX = 8        # acima disso, uma partida inteira de Minimax contra Minimax leva horas
+
+# Confrontos do Q-learning (--qlearning)
+NIVEIS_QLEARNING = (1, 2, 3, 4, 5, 6, 7, 8)  # níveis do Minimax e do Alfa-Beta quando nenhum é escolhido
+SEMENTES_QLEARNING = 50                      # número de sementes quando nenhum é escolhido (x 2 lados = 100 partidas por nível)
 # Quanto o tempo da busca cresce a cada nível (medido nos testes de tempo). Só serve para pôr as partidas em ordem.
 CRESCIMENTO = {TipoJogador.MINIMAX: 4.3, TipoJogador.ALFA_BETA: 2.6}
 
@@ -780,6 +802,11 @@ def lista_de_partidas(niveis, sementes):
     return sorted(partidas, key=custo)
 
 
+def nome_curto(tipo, nivel):
+    """'Alfa-Beta 4'; só 'Q-Learning' para quem não tem nível."""
+    return NOMES_TIPO[tipo] if nivel is None else f"{NOMES_TIPO[tipo]} {nivel}"
+
+
 def rodar_partidas(previstas, a_cada_partida=None):
     """
     Joga as partidas previstas, na ordem, e devolve as que terminaram.
@@ -789,7 +816,7 @@ def rodar_partidas(previstas, a_cada_partida=None):
     terminadas = []
     casas = len(str(len(previstas)))
     for numero, (semente, tipos, niveis) in enumerate(previstas, start=1):
-        nomes = [f"J{jogador} {NOMES_TIPO[tipos[jogador]]} {niveis[jogador]}" for jogador in (1, 2)]
+        nomes = [f"J{jogador} {nome_curto(tipos[jogador], niveis[jogador])}" for jogador in (1, 2)]
         print(f"[{numero:>{casas}}/{len(previstas)}] semente {semente}: {nomes[0]} x {nomes[1]} ", end="", flush=True)
         try:
             partida = jogar_partida(semente, tipos, niveis, mostrar_andamento=True)
@@ -1042,11 +1069,12 @@ def montar_resultado_partidas(partidas, previstas, niveis, sementes, inicio, fim
     return blocos
 
 
-def ler_niveis_e_sementes():
+def ler_niveis_e_sementes(opcao="--partidas", niveis_padrao=NIVEIS_PARTIDAS, sementes_padrao=SEMENTES_PARTIDAS,
+                          pergunta="Níveis das IAs", exemplo="2 4 6 8 10 --sementes 3"):
     """(níveis das IAs, número de sementes): vêm da linha de comando ou, se não vierem, de duas perguntas."""
-    uso = "Uso: python diario_testes.py --partidas [níveis] [--sementes N]   (ex.: --partidas 2 4 6 8 10 --sementes 3)"
+    uso = f"Uso: python diario_testes.py {opcao} [níveis] [--sementes N]   (ex.: {opcao} {exemplo})"
     textos = []
-    for argumento in sys.argv[sys.argv.index("--partidas") + 1:]:
+    for argumento in sys.argv[sys.argv.index(opcao) + 1:]:
         if not argumento.isdigit():
             break
         textos.append(argumento)
@@ -1057,14 +1085,14 @@ def ler_niveis_e_sementes():
         except (IndexError, ValueError):
             quantidade = 0
     if not textos and quantidade is None:
-        padrao = " ".join(str(nivel) for nivel in NIVEIS_PARTIDAS)
-        textos = input(f"Níveis das IAs, separados por espaço (Enter = {padrao}): ").replace(",", " ").split()
-        resposta = input(f"Quantas sementes, ou seja, partidas diferentes por confronto (Enter = {SEMENTES_PARTIDAS}): ").strip()
-        quantidade = int(resposta) if resposta.isdigit() else SEMENTES_PARTIDAS
+        padrao = " ".join(str(nivel) for nivel in niveis_padrao)
+        textos = input(f"{pergunta}, separados por espaço (Enter = {padrao}): ").replace(",", " ").split()
+        resposta = input(f"Quantas sementes, ou seja, partidas diferentes por confronto (Enter = {sementes_padrao}): ").strip()
+        quantidade = int(resposta) if resposta.isdigit() else sementes_padrao
     if quantidade is None:
-        quantidade = SEMENTES_PARTIDAS
+        quantidade = sementes_padrao
     try:
-        niveis = sorted(set(int(texto) for texto in textos)) if textos else list(NIVEIS_PARTIDAS)
+        niveis = sorted(set(int(texto) for texto in textos)) if textos else list(niveis_padrao)
     except ValueError:
         niveis = []
     if not niveis or niveis[0] < 1 or niveis[-1] > NIVEL_MAXIMO or quantidade < 1:
@@ -1104,9 +1132,333 @@ def main_partidas():
     gravar_resultado(blocos, ARQUIVO_PARTIDAS, ARQUIVO_PARTIDAS_CSV)
 
 
+# =============================================================================
+#  CONFRONTOS DO Q-LEARNING (etapa 4): contra o Minimax e o Alfa-Beta
+# =============================================================================
+
+Q_LEARNING = TipoJogador.Q_LEARNING
+
+# Segundos aproximados de uma partida do Q-learning contra cada nível (medidos com 36 tropas), só para a estimativa
+# de tempo que aparece antes de começar. Acima do último nível medido, cada nível conta 3 vezes o anterior.
+SEGUNDOS_POR_PARTIDA = {
+    TipoJogador.ALFA_BETA: {1: 0.01, 2: 0.03, 3: 0.09, 4: 0.24, 5: 0.9, 6: 2.2, 7: 5.9, 8: 19.0, 9: 56.0},
+    TipoJogador.MINIMAX: {1: 0.01, 2: 0.03, 3: 0.13, 4: 0.43, 5: 3.4, 6: 11.0, 7: 35.0, 8: 120.0},
+}
+
+
+def lista_de_partidas_q(niveis, sementes):
+    """
+    As partidas a jogar, como (semente, tipos, níveis), da mais rápida para a mais demorada:
+      - Q-learning contra o Alfa-Beta em cada nível, como J1 e como J2, em cada semente;
+      - Q-learning contra o Minimax em cada nível até NIVEL_MAXIMO_MINIMAX, como J1 e como J2, só na primeira semente.
+    O Q-learning não tem nível: no lugar do nível vai None.
+    """
+    mm, ab = ALGORITMOS
+    partidas = []
+    for algoritmo, sementes_do_algoritmo in ((ab, sementes), (mm, sementes[:1])):
+        for semente in sementes_do_algoritmo:
+            for nivel in niveis:
+                if algoritmo == mm and nivel > NIVEL_MAXIMO_MINIMAX:
+                    continue
+                partidas.append((semente, {1: Q_LEARNING, 2: algoritmo}, {1: None, 2: nivel}))
+                partidas.append((semente, {1: algoritmo, 2: Q_LEARNING}, {1: nivel, 2: None}))
+
+    def custo(partida):
+        semente, tipos, niveis_da_partida = partida
+        q_e_j1 = tipos[1] == Q_LEARNING
+        adversario = 2 if q_e_j1 else 1
+        return CRESCIMENTO[tipos[adversario]] ** niveis_da_partida[adversario], semente, not q_e_j1
+
+    return sorted(partidas, key=custo)
+
+
+def segundos_estimados(previstas):
+    """Tempo aproximado da bateria inteira, pela tabela SEGUNDOS_POR_PARTIDA."""
+    total = 0.0
+    for _, tipos, niveis in previstas:
+        adversario = 2 if tipos[1] == Q_LEARNING else 1
+        tabela = SEGUNDOS_POR_PARTIDA[tipos[adversario]]
+        nivel = niveis[adversario]
+        ultimo = max(tabela)
+        total += tabela[nivel] if nivel in tabela else tabela[ultimo] * 3 ** (nivel - ultimo)
+    return total
+
+
+def lado_do_q(partida):
+    """1 ou 2: o lado em que o Q-learning jogou."""
+    return 1 if partida.tipos[1] == Q_LEARNING else 2
+
+
+def adversario_do_q(partida):
+    """(algoritmo, nível) de quem jogou contra o Q-learning."""
+    lado = 3 - lado_do_q(partida)
+    return partida.tipos[lado], partida.niveis[lado]
+
+
+def saldo_do_q(partida):
+    """Pontos do Q-learning menos pontos do adversário, no placar final."""
+    lado = lado_do_q(partida)
+    return partida.placar[lado] - partida.placar[3 - lado]
+
+
+def resumo_do_q(partidas):
+    """(partidas, vitórias do Q-learning, empates, derrotas do Q-learning, saldo médio de pontos do Q-learning)."""
+    saldos = [saldo_do_q(partida) for partida in partidas]
+    return (len(saldos), sum(saldo > 0 for saldo in saldos), sum(saldo == 0 for saldo in saldos),
+            sum(saldo < 0 for saldo in saldos), sum(saldos) / len(saldos))
+
+
+def porcentagem(parte, total):
+    """'53,0%' (com uma casa); '—' sem partidas."""
+    return f"{virgula(parte / total * 100, 1)}%" if total else "—"
+
+
+def montar_resultado_qlearning(partidas, previstas, niveis, sementes, texto_tabela, inicio, fim):
+    """Os blocos do resultado dos confrontos do Q-learning, no mesmo formato de blocos dos outros resultados."""
+    mm, ab = ALGORITMOS
+    contra = {algoritmo: [p for p in partidas if adversario_do_q(p)[0] == algoritmo] for algoritmo in ALGORITMOS}
+    niveis_ab = [nivel for nivel in niveis if any(adversario_do_q(p)[1] == nivel for p in contra[ab])]
+    niveis_mm = [nivel for nivel in niveis if nivel <= NIVEL_MAXIMO_MINIMAX]
+    numero = iter(range(1, 10))  # numera as seções que existirem
+    blocos = []
+
+    # Cabeçalho
+    maquina = f"{nome_do_sistema()}, {nome_do_processador()}, Python {platform.python_version()}"
+    texto_niveis = ("o nível " if len(niveis) == 1 else "os níveis ") + lista_de_niveis(niveis)
+    texto_sementes = ("na " if len(sementes) == 1 else "nas ") + texto_das_sementes(sementes)
+    descricao = (f"partidas completas com {TROPAS_PARTIDAS} tropas. Q-learning contra o Alfa-Beta com {texto_niveis}, "
+                 f"com o Q-learning como J1 e como J2, {texto_sementes}. Cada semente muda o mapa, o mercado e os dados.")
+    if niveis_mm:
+        descricao += (f" Q-learning contra o Minimax com {'o nível' if len(niveis_mm) == 1 else 'os níveis'} "
+                      f"{lista_de_niveis(niveis_mm)}, nos dois lados, só na semente {sementes[0]}, para comparar com o Alfa-Beta.")
+    blocos += [("titulo", "DIÁRIO DE TESTES: Q-LEARNING CONTRA MINIMAX E ALFA-BETA"), ("vazio",),
+               ("campo", "Data e máquina", f"{periodo(inicio, fim)}; {maquina}"),
+               ("campo", "Q-learning", f"{texto_tabela}. Joga congelado: ε = 0 (nada é sorteado) e sem atualizar a tabela. "
+                                       "Não tem nível: não faz busca, só consulta a tabela."),
+               ("campo", "Partidas", descricao),
+               ("campo", "Placar final", "pontos do J1 x pontos do J2 na auditoria dos castelos, depois que as duas IAs "
+                                         "colocam todas as tropas. Vence quem faz mais pontos.")]
+    if len(partidas) < previstas:
+        blocos.append(("campo", "Partidas jogadas", f"{len(partidas)} das {previstas} previstas (as outras não foram jogadas até o fim)."))
+    blocos.append(("vazio",))
+
+    # Vitórias do Q-learning contra o Alfa-Beta, nível a nível
+    if contra[ab]:
+        cabecalho = ["Alfa-Beta", "Partidas", "Vitórias do Q-learning", "Empates", "Derrotas", "Vitórias (%)",
+                     "Como J1", "Como J2", "Saldo médio do Q-learning"]
+        cabecalho_csv = ["Alfa-Beta", "Partidas", "Vitórias do Q-learning", "Empates", "Derrotas", "Vitórias (%)",
+                         "Vitórias como J1", "Partidas como J1", "Vitórias como J2", "Partidas como J2",
+                         "Saldo médio do Q-learning"]
+        grupos = [(f"nível {nivel}", [p for p in contra[ab] if adversario_do_q(p)[1] == nivel]) for nivel in niveis]
+        grupos.append(("Total", contra[ab]))
+        linhas, linhas_csv = [], []
+        for rotulo, grupo in grupos:
+            if not grupo:
+                continue
+            quantas, vitorias, empates, derrotas, saldo = resumo_do_q(grupo)
+            lados = {lado: [p for p in grupo if lado_do_q(p) == lado] for lado in (1, 2)}
+            vitorias_lado = {lado: (resumo_do_q(g)[1] if g else 0) for lado, g in lados.items()}
+            linhas.append([rotulo, str(quantas), str(vitorias), str(empates), str(derrotas), porcentagem(vitorias, quantas),
+                           f"{vitorias_lado[1]} de {len(lados[1])}", f"{vitorias_lado[2]} de {len(lados[2])}", texto_saldo(saldo)])
+            linhas_csv.append([rotulo, quantas, vitorias, empates, derrotas, virgula(vitorias / quantas * 100, 1),
+                               vitorias_lado[1], len(lados[1]), vitorias_lado[2], len(lados[2]), virgula(saldo, 1)])
+        blocos += [("titulo", f"{next(numero)}. VITÓRIAS DO Q-LEARNING CONTRA O ALFA-BETA, POR NÍVEL"), ("vazio",),
+                   ("linha", f"Cada linha soma as partidas {texto_sementes}, com o Q-learning como J1 e como J2. "
+                             "Saldo = pontos do Q-learning menos pontos do Alfa-Beta."),
+                   ("vazio",), ("tabela", cabecalho, linhas, cabecalho_csv, linhas_csv), ("vazio",)]
+
+    # Q-learning contra o Minimax e contra o Alfa-Beta: no mesmo nível, as partidas têm que ser as mesmas
+    comparadas = []
+    if contra[mm]:
+        do_alfa_beta = {(p.semente, lado_do_q(p), adversario_do_q(p)[1]): p for p in contra[ab]}
+        cabecalho = ["Nível", "Q-learning como", "Placar com o Minimax", "Placar com o Alfa-Beta", "Mesmas jogadas",
+                     "Jogadas", "Busca do Minimax", "Busca do Alfa-Beta", "Redução"]
+        cabecalho_csv = cabecalho[:6] + ["Busca do Minimax (s)", "Busca do Alfa-Beta (s)", "Redução (%)"]
+        linhas, linhas_csv = [], []
+        for p in sorted(contra[mm], key=lambda p: (adversario_do_q(p)[1], lado_do_q(p))):
+            nivel, lado = adversario_do_q(p)[1], lado_do_q(p)
+            busca_mm = p.busca(3 - lado)
+            inicio_da_linha = [str(nivel), f"J{lado}", p.texto_placar()]
+            outra = do_alfa_beta.get((p.semente, lado, nivel))
+            if outra is None:
+                linhas.append(inicio_da_linha + ["—", "—", str(len(p.jogadas)), formatar_duracao(busca_mm), "—", "—"])
+                linhas_csv.append(inicio_da_linha + ["", "", len(p.jogadas), segundos_csv(busca_mm), "", ""])
+                continue
+            comparadas.append((nivel, lado, p, outra))
+            busca_ab = outra.busca(3 - lado)
+            reducao = (1 - busca_ab / busca_mm) * 100 if busca_mm > 0 else 0.0
+            mesmas = "sim" if p.jogadas == outra.jogadas else "não"
+            linhas.append(inicio_da_linha + [outra.texto_placar(), mesmas, str(len(p.jogadas)), formatar_duracao(busca_mm),
+                                             formatar_duracao(busca_ab), f"{reducao:.0f}%"])
+            linhas_csv.append(inicio_da_linha + [outra.texto_placar(), mesmas, len(p.jogadas), segundos_csv(busca_mm),
+                                                 segundos_csv(busca_ab), virgula(reducao, 1)])
+        blocos += [("titulo", f"{next(numero)}. Q-LEARNING CONTRA O MINIMAX E CONTRA O ALFA-BETA (semente {sementes[0]})"),
+                   ("vazio",),
+                   ("linha", "A mesma partida (mesma semente, mesmo lado do Q-learning e mesmo nível) contra o Minimax e contra o "
+                             "Alfa-Beta. Busca = soma do tempo de busca do Minimax ou do Alfa-Beta na partida inteira."),
+                   ("vazio",), ("tabela", cabecalho, linhas, cabecalho_csv, linhas_csv), ("vazio",)]
+
+    # Tempo por jogada: a busca do Minimax e do Alfa-Beta e a consulta à tabela do Q-learning
+    tempos, participou = {}, {}
+    for p in partidas:
+        for jogador in (1, 2):
+            chave = (p.tipos[jogador], p.niveis[jogador])
+            tempos.setdefault(chave, []).extend(p.tempos[jogador])
+            participou[chave] = participou.get(chave, 0) + 1
+    ordem = {Q_LEARNING: 0, ab: 1, mm: 2}
+    cabecalho = ["Algoritmo", "Nível", "Partidas", "Jogadas", "Tempo médio por jogada", "Jogada mais lenta", "Faixa da mais lenta"]
+    cabecalho_csv = cabecalho[:4] + ["Tempo médio por jogada (s)", "Jogada mais lenta (s)", "Faixa da mais lenta"]
+    linhas, linhas_csv = [], []
+    for algoritmo, nivel in sorted(tempos, key=lambda chave: (ordem[chave[0]], chave[1] or 0)):
+        serie = tempos[(algoritmo, nivel)]
+        media = sum(serie) / len(serie)
+        linhas.append([NOMES_TIPO[algoritmo], "—" if nivel is None else str(nivel), str(participou[(algoritmo, nivel)]),
+                       formatar_inteiro(len(serie)), formatar_tempo(media), formatar_tempo(max(serie)), faixa(max(serie))])
+        linhas_csv.append([NOMES_TIPO[algoritmo], "" if nivel is None else nivel, participou[(algoritmo, nivel)], len(serie),
+                           segundos_csv(media), segundos_csv(max(serie)), faixa(max(serie))])
+    blocos += [("titulo", f"{next(numero)}. TEMPO POR JOGADA NAS PARTIDAS"), ("vazio",),
+               ("linha", "Todas as jogadas de cada algoritmo e nível, em todas as partidas. Para o Minimax e o Alfa-Beta é o "
+                         "tempo da busca; para o Q-learning, o tempo de consultar a tabela."),
+               ("vazio",), ("tabela", cabecalho, linhas, cabecalho_csv, linhas_csv), ("vazio",)]
+
+    # Números que aparecem no texto do relatório
+    blocos += [("titulo", f"{next(numero)}. NÚMEROS PARA O TEXTO DO RELATÓRIO"), ("vazio",)]
+    quantas_de_cada = f"{len(contra[ab])} contra o Alfa-Beta"
+    if contra[mm]:
+        quantas_de_cada += f" e {len(contra[mm])} contra o Minimax"
+    blocos.append(("item", f"Partidas: {len(partidas)} partidas completas do Q-learning ({quantas_de_cada}), com "
+                           f"{formatar_inteiro(sum(len(p.jogadas) for p in partidas))} jogadas."))
+    if contra[ab]:
+        quantas, vitorias, empates, _, saldo = resumo_do_q(contra[ab])
+        blocos.append(("item", f"Contra o Alfa-Beta, somando {'o nível' if len(niveis_ab) == 1 else 'os níveis'} "
+                               f"{lista_de_niveis(niveis_ab)}: o Q-learning venceu {vitorias} das {quantas} partidas "
+                               f"({porcentagem(vitorias, quantas)}){f' e empatou {empates}' if empates else ''}, com saldo médio "
+                               f"de {texto_saldo(saldo)} pontos."))
+        taxas = {}
+        for nivel in niveis_ab:
+            grupo = [p for p in contra[ab] if adversario_do_q(p)[1] == nivel]
+            quantas_nivel, vitorias_nivel = resumo_do_q(grupo)[:2]
+            taxas[nivel] = (vitorias_nivel, quantas_nivel)
+        mais = [nivel for nivel, (v, n) in taxas.items() if 2 * v > n]
+        menos = [nivel for nivel, (v, n) in taxas.items() if 2 * v < n]
+        metade = [nivel for nivel, (v, n) in taxas.items() if 2 * v == n]
+        partes = []
+        if mais:
+            partes.append(f"mais da metade das partidas {'no nível' if len(mais) == 1 else 'nos níveis'} {lista_de_niveis(mais)}")
+        if menos:
+            partes.append(f"menos da metade {'no nível' if len(menos) == 1 else 'nos níveis'} {lista_de_niveis(menos)}")
+        if metade:
+            partes.append(f"exatamente a metade {'no nível' if len(metade) == 1 else 'nos níveis'} {lista_de_niveis(metade)}")
+        texto = "Por nível: contra o Alfa-Beta, o Q-learning venceu " + (", ".join(partes[:-1]) + " e " + partes[-1] if len(partes) > 1 else partes[0])
+        if len(taxas) > 1:
+            melhor = max(taxas, key=lambda nivel: taxas[nivel][0] / taxas[nivel][1])
+            pior = min(taxas, key=lambda nivel: taxas[nivel][0] / taxas[nivel][1])
+            texto += (f". A melhor taxa foi contra o nível {melhor} ({porcentagem(*taxas[melhor])}) e a pior, "
+                      f"contra o nível {pior} ({porcentagem(*taxas[pior])})")
+        blocos.append(("item", texto + "."))
+        por_lado = []
+        for lado in (1, 2):
+            grupo = [p for p in contra[ab] if lado_do_q(p) == lado]
+            if grupo:
+                vitorias_lado = resumo_do_q(grupo)[1]
+                por_lado.append(f"como J{lado}, venceu {vitorias_lado} de {len(grupo)} ({porcentagem(vitorias_lado, len(grupo))})")
+        blocos.append(("item", "Por lado, contra o Alfa-Beta: " + "; ".join(por_lado) + "."))
+    if comparadas:
+        diferem = sorted({nivel for nivel, _, do_minimax, do_ab in comparadas
+                          if do_minimax.jogadas != do_ab.jogadas or do_minimax.placar != do_ab.placar})
+        niveis_comparados = sorted({nivel for nivel, _, _, _ in comparadas})
+        nos_niveis = ("no nível " if len(niveis_comparados) == 1 else "nos níveis ") + lista_de_niveis(niveis_comparados)
+        if diferem:
+            texto = (f"ATENÇÃO: {nos_niveis}, as partidas contra o Minimax e contra o Alfa-Beta deveriam ser as mesmas, mas as "
+                     f"jogadas ou o placar foram diferentes ({'nível' if len(diferem) == 1 else 'níveis'} {lista_de_niveis(diferem)}).")
+        else:
+            texto = (f"{nos_niveis}, nos dois lados, as partidas contra o Minimax foram exatamente as "
+                     "mesmas que contra o Alfa-Beta (as mesmas jogadas e o mesmo placar final): o resultado do Q-learning "
+                     "contra o Alfa-Beta vale também contra o Minimax do mesmo nível.")
+        vitorias_mm = sum(saldo_do_q(do_minimax) > 0 for _, _, do_minimax, _ in comparadas)
+        nivel, lado, do_minimax, do_ab = max(comparadas, key=lambda c: (c[0], c[1]))
+        busca_mm, busca_ab = do_minimax.busca(3 - lado), do_ab.busca(3 - lado)
+        texto += f" Contra o Minimax, o Q-learning venceu {vitorias_mm} das {len(comparadas)} partidas."
+        if busca_mm > 0:
+            texto += (f" No nível {nivel}, com o Q-learning como J{lado}, o Minimax levou {formatar_duracao(busca_mm)} de busca na "
+                      f"partida e o Alfa-Beta, {formatar_duracao(busca_ab)} (redução de {(1 - busca_ab / busca_mm) * 100:.0f}%).")
+        blocos.append(("item", "Minimax e Alfa-Beta: " + texto))
+    if (Q_LEARNING, None) in tempos:
+        serie_q = tempos[(Q_LEARNING, None)]
+        media_q = sum(serie_q) / len(serie_q)
+        texto = f"Tempo: o Q-learning levou em média {formatar_tempo(media_q)} por jogada (só consulta a tabela)"
+        maiores = [chave for chave in tempos if chave[0] == ab]
+        if maiores:
+            chave = max(maiores, key=lambda c: c[1])
+            media_ab = sum(tempos[chave]) / len(tempos[chave])
+            texto += (f"; o Alfa-Beta nível {chave[1]} levou em média {formatar_tempo(media_ab)} por jogada, "
+                      f"{formatar_inteiro(round(media_ab / media_q))} vezes mais")
+        blocos.append(("item", texto + "."))
+
+    # Registro de cada partida (para conferir; não precisa ir para o relatório)
+    def nome_da_ia(p, jogador):
+        return nome_curto(p.tipos[jogador], p.niveis[jogador])
+
+    def resultado_do_q(p):
+        saldo = saldo_do_q(p)
+        return "venceu" if saldo > 0 else ("perdeu" if saldo < 0 else "empatou")
+
+    blocos += [("vazio",), ("titulo", f"{next(numero)}. REGISTRO DAS PARTIDAS (para conferir)"), ("vazio",),
+               ("tabela", ["Hora", "Semente", "J1", "J2", "Placar final", "Q-learning", "Jogadas", "Tempo do J1", "Tempo do J2",
+                           "Jogada mais lenta"],
+                [[p.hora, str(p.semente), nome_da_ia(p, 1), nome_da_ia(p, 2), p.texto_placar(), resultado_do_q(p),
+                  str(len(p.jogadas)), formatar_duracao(p.busca(1)), formatar_duracao(p.busca(2)), formatar_tempo(p.mais_lenta())]
+                 for p in partidas],
+                ["Hora", "Semente", "J1: algoritmo", "J1: nível", "J2: algoritmo", "J2: nível", "Pontos do J1", "Pontos do J2",
+                 "Vencedor", "Q-learning", "Jogadas", "Tempo do J1 (s)", "Tempo do J2 (s)", "Jogada mais lenta (s)"],
+                [[p.hora, p.semente, NOMES_TIPO[p.tipos[1]], "" if p.niveis[1] is None else p.niveis[1], NOMES_TIPO[p.tipos[2]],
+                  "" if p.niveis[2] is None else p.niveis[2], p.placar[1], p.placar[2], p.texto_vencedor(), resultado_do_q(p),
+                  len(p.jogadas), segundos_csv(p.busca(1)), segundos_csv(p.busca(2)), segundos_csv(p.mais_lenta())]
+                 for p in partidas])]
+    return blocos
+
+
+def main_qlearning():
+    pronto, texto_tabela = carregar_q_learning()
+    if not pronto:
+        print(f"O Q-learning não pode jogar. {texto_tabela}")
+        sys.exit(1)
+    niveis, quantidade = ler_niveis_e_sementes("--qlearning", NIVEIS_QLEARNING, SEMENTES_QLEARNING,
+                                               "Níveis do Minimax e do Alfa-Beta", "1 2 3 4 --sementes 100")
+    sementes = list(range(PRIMEIRA_SEMENTE, PRIMEIRA_SEMENTE + quantidade))
+    previstas = lista_de_partidas_q(niveis, sementes)
+    print(f"\n=== Q-LEARNING CONTRA MINIMAX E ALFA-BETA: {'nível' if len(niveis) == 1 else 'níveis'} "
+          f"{lista_de_niveis(niveis)}, {texto_das_sementes(sementes)} ===")
+    print(f"Máquina: {nome_do_sistema()}, {nome_do_processador()}, Python {platform.python_version()}")
+    print(f"Q-learning: {texto_tabela}; joga congelado (ε = 0, sem atualizar a tabela).")
+    print(f"São {len(previstas)} partidas completas, da mais rápida para a mais demorada.")
+    print(f"Tempo aproximado: {formatar_duracao(segundos_estimados(previstas))} (medido em outro computador; o seu pode "
+          "ser mais rápido ou mais lento).")
+    print("Ctrl+C interrompe a partida em andamento: dá para pular só ela ou finalizar com as que já terminaram.\n")
+    inicio = datetime.now()
+
+    def salvar_parcial(terminadas):
+        """Deixa o texto do que já terminou no arquivo, para nada se perder se o computador desligar no meio."""
+        try:
+            blocos = montar_resultado_qlearning(terminadas, len(previstas), niveis, sementes, texto_tabela, inicio, datetime.now())
+            with open(ARQUIVO_QLEARNING, "w", encoding="utf-8-sig") as saida:
+                saida.write(para_texto(blocos) + "\n")
+        except OSError:
+            pass
+
+    partidas = rodar_partidas(previstas, salvar_parcial)
+    if not partidas:
+        print("\nNenhuma partida terminou: nada foi salvo.")
+        return
+    blocos = montar_resultado_qlearning(partidas, len(previstas), niveis, sementes, texto_tabela, inicio, datetime.now())
+    gravar_resultado(blocos, ARQUIVO_QLEARNING, ARQUIVO_QLEARNING_CSV)
+
+
 if __name__ == "__main__":
     if "--partidas" in sys.argv:
         main_partidas()
+    elif "--qlearning" in sys.argv:
+        main_qlearning()
     elif "--teste" in sys.argv:
         argumentos = sys.argv[sys.argv.index("--teste") + 1:]
         if len(argumentos) < 2:
