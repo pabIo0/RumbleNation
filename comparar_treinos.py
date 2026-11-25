@@ -1,8 +1,9 @@
 """
 Comparações de treinos do Q-learning (etapa 4). São duas, e as duas têm o mesmo jeito de medir:
   - planos (o padrão): contra quem vale mais a pena treinar? Só muda o adversário de treino.
-  - estados (--estados): as versões do estado resumido (1, 2 e 3; ver qlearning.py), com o plano de
-    20.000 partidas e com o dobro de partidas.
+  - estados (--estados): as versões do estado resumido (1 a 4; ver qlearning.py), com o plano de
+    20.000 partidas e com o dobro de partidas; e, com a versão 2, a segunda fase do treino contra
+    Alfa-Beta mais fortes que o 1 (variantes 5 a 7). A variante 8 é a versão 4 (fase em 5 faixas).
 
 Cada variante treina uma tabela do zero, com o mesmo treino do treino_qlearning.py (mesmos
 parâmetros). Depois, cada tabela joga congelada (ε = 0, sem aprender) contra o Aleatório e o
@@ -19,19 +20,19 @@ Para o resultado não depender de sorte:
     partidas, porque eles são mais lentos).
 Os treinos rodam em paralelo, um por núcleo do processador.
 
-Conferência em sementes novas (--confirmar): as tabelas finais das variantes 3 (estado versão 2) e 4
-(versão 3) jogam de novo contra o Alfa-Beta 6, em sementes que a comparação não usou, e contra o
-Alfa-Beta 7. As 4 tabelas jogam as mesmas partidas, então a diferença entre as duas versões é medida
+Conferência em sementes novas (--confirmar): as tabelas finais de duas variantes (as 3 e 4, se não
+disser outras) jogam de novo contra o Alfa-Beta 6, em sementes que a comparação não usou, e contra o
+Alfa-Beta 7. As 4 tabelas jogam as mesmas partidas, então a diferença entre as duas variantes é medida
 partida a partida, com a margem de erro (intervalo de 95%).
 
 Rodar, na pasta do projeto:
     python comparar_treinos.py                    os 4 planos (8 treinos: 4 planos x 2 sorteios)
     python comparar_treinos.py 2 4                só os planos 2 e 4
-    python comparar_treinos.py --estados          as 4 variantes do estado (8 treinos)
-    python comparar_treinos.py --estados 4        só a variante 4 (as outras entram no quadro como já
+    python comparar_treinos.py --estados          as 8 variantes do estado (16 treinos)
+    python comparar_treinos.py --estados 8        só a variante 8 (as outras entram no quadro como já
                                                   estavam gravadas)
-    python comparar_treinos.py --confirmar        a conferência em sementes novas (precisa das tabelas
-                                                  das variantes 3 e 4)
+    python comparar_treinos.py --confirmar        a conferência em sementes novas das variantes 3 e 4
+    python comparar_treinos.py --confirmar 3 8    a mesma conferência, com as variantes 3 e 8
     python comparar_treinos.py --estados --teste  versão curta, só para conferir que tudo funciona
                                                   (leva 1 ou 2 minutos; os números não valem para decidir;
                                                   grava na pasta comparacao_estados_teste/)
@@ -40,8 +41,9 @@ Grava (a tabela_q.json do projeto não muda), na pasta comparacao_treinos/ ou co
     comparacao_resumo.csv                o quadro final: uma variante por linha
     comparacao_detalhada.csv             cada medida: variante, sorteio, momento do treino e adversário
     tabela_q_<variante>_<sorteio>.json   a tabela de cada treino
-    confirmacao_resumo.csv               (--confirmar) versão 2 x versão 3: vitórias, saldo, diferença e margem
+    confirmacao_resumo.csv               (--confirmar) variante 3 x 4: vitórias, saldo, diferença e margem
     confirmacao_detalhada.csv            (--confirmar) o resultado de cada uma das 4 tabelas
+    confirmacao_<A>_<B>_resumo.csv       (--confirmar A B) o mesmo, para outra dupla de variantes
 Quando só algumas variantes são treinadas, as outras são lidas da comparacao_detalhada.csv já gravada
 (se o que está gravado bate com a definição delas), e o quadro continua com todas.
 
@@ -85,13 +87,18 @@ ESTADOS = {
     2: (2, [("aleatorio", 10000), ("alfabeta1", 10000)]),  # versão 2 com o mesmo plano
     3: (2, [("aleatorio", 20000), ("alfabeta1", 20000)]),  # versão 2 com o dobro de partidas (a tabela oficial depois da troca)
     4: (3, [("aleatorio", 20000), ("alfabeta1", 20000)]),  # versão 3 (testada) com o plano da tabela oficial
+    # A segunda fase contra Alfa-Beta mais fortes, com a versão 2 (a comparação de planos foi feita com a versão 1)
+    5: (2, [("aleatorio", 20000), ("alfabeta2", 20000)]),
+    6: (2, [("aleatorio", 20000), ("alfabeta3", 20000)]),
+    7: (2, [("aleatorio", 20000), ("mistura", 20000)]),    # Alfa-Beta 1, 2 ou 3, sorteado a cada partida
+    8: (4, [("aleatorio", 20000), ("alfabeta1", 20000)]),  # versão 4 (fase em 5 faixas) com o plano da tabela oficial
 }
 
 Experimento = namedtuple("Experimento", "titulo rotulo pasta variantes adversarios_no_fim")
 EXPERIMENTOS = {
     "planos": Experimento("COMPARAÇÃO DE PLANOS DE TREINO DO Q-LEARNING", "Plano", "comparacao_treinos",
                           {numero: (1, plano) for numero, plano in PLANOS.items()}, ()),
-    "estados": Experimento("COMPARAÇÃO DAS VERSÕES DO ESTADO", "Variante", "comparacao_estados",
+    "estados": Experimento("COMPARAÇÃO DO ESTADO E DO ADVERSÁRIO DE TREINO", "Variante", "comparacao_estados",
                            ESTADOS, (("alfabeta4", range(50_000, 50_200)),    # 200 sementes x 2 lados = 400 partidas
                                      ("alfabeta6", range(50_000, 50_100)))),  # 100 sementes x 2 lados = 200 partidas
 }
@@ -107,7 +114,7 @@ SEMENTES_DO_TESTE = range(50_000, 50_020)
 SEMENTES_NO_FIM_DO_TESTE = range(50_000, 50_005)
 
 # Conferência em sementes novas (--confirmar): (adversário, sementes, sementes por tarefa)
-CONFIRMAR_VARIANTES = (3, 4)                             # estado versão 2 x versão 3, com o mesmo plano
+CONFIRMAR_VARIANTES = (3, 4)                             # a dupla padrão: estado versão 2 x versão 3, mesmo plano
 CONFIRMACAO = (("alfabeta6", range(50_100, 50_350), 25),  # 250 sementes x 2 lados = 500 partidas por tabela
                ("alfabeta7", range(50_000, 50_060), 10))  # 60 sementes x 2 lados = 120 (o 7 é mais lento)
 CONFIRMACAO_DO_TESTE = (("alfabeta6", range(50_100, 50_102), 1), ("alfabeta7", range(50_000, 50_001), 1))
@@ -327,9 +334,9 @@ def com_sinal(numero, casas=1):
     return f"{numero:+.{casas}f}".replace(".", ",")
 
 
-def confirmar(teste):
+def confirmar(teste, variantes=CONFIRMAR_VARIANTES):
     """
-    As tabelas finais das variantes de CONFIRMAR_VARIANTES (os 2 sorteios de cada) jogam as mesmas
+    As tabelas finais das duas variantes (os 2 sorteios de cada) jogam as mesmas
     partidas da CONFIRMACAO. Para cada partida (semente e lado), a diferença entre as variantes é a
     média dos 2 sorteios de uma menos a média dos 2 sorteios da outra; a margem de erro sai da
     variação dessas diferenças entre as partidas.
@@ -337,13 +344,13 @@ def confirmar(teste):
     experimento = EXPERIMENTOS["estados"]
     pasta = experimento.pasta + ("_teste" if teste else "")
     lotes = CONFIRMACAO_DO_TESTE if teste else CONFIRMACAO
-    antes, depois = CONFIRMAR_VARIANTES
+    antes, depois = variantes
     tabelas = {(numero, sorteio): os.path.join(pasta, f"tabela_q_variante{numero}_{sorteio}.json")
-               for numero in CONFIRMAR_VARIANTES for sorteio in SORTEIOS}
+               for numero in variantes for sorteio in SORTEIOS}
     faltando = [arquivo for arquivo in tabelas.values() if not os.path.exists(arquivo)]
     if faltando:
         print("Faltam as tabelas da comparação de estados: " + ", ".join(faltando))
-        print(f"Rode antes: python comparar_treinos.py --estados {' '.join(str(n) for n in CONFIRMAR_VARIANTES)}"
+        print(f"Rode antes: python comparar_treinos.py --estados {' '.join(str(n) for n in variantes)}"
               + (" --teste" if teste else ""))
         sys.exit(1)
     versoes = {}
@@ -365,7 +372,7 @@ def confirmar(teste):
     processos = max(1, min(len(tarefas), os.cpu_count() or 1))
     print(f"=== CONFERÊNCIA EM SEMENTES NOVAS: VARIANTE {antes} x VARIANTE {depois}"
           + (" (TESTE: versão curta, números sem valor)" if teste else "") + " ===")
-    for numero in CONFIRMAR_VARIANTES:
+    for numero in variantes:
         print(f"  Variante {numero}: {descricao(*experimento.variantes[numero])}")
     for chave, sementes, _ in lotes:
         print(f"Contra o {nome_do_adversario(chave)}: sementes {milhar(sementes[0])} a {milhar(sementes[-1])}, "
@@ -410,7 +417,7 @@ def confirmar(teste):
         medidas = []
         for medida in (lambda saldo: 100.0 * (saldo > 0), lambda saldo: saldo):  # vitórias (%) e saldo
             da_variante = {numero: [sum(medida(resultado[(numero, s)]) for s in SORTEIOS) / len(SORTEIOS)
-                                    for resultado in jogos] for numero in CONFIRMAR_VARIANTES}
+                                    for resultado in jogos] for numero in variantes}
             diferenca, margem = media_e_margem([b - a for a, b in zip(da_variante[antes], da_variante[depois])])
             medidas.append((sum(da_variante[antes]) / len(jogos), sum(da_variante[depois]) / len(jogos),
                             diferenca, margem))
@@ -440,8 +447,9 @@ def confirmar(teste):
                                    partidas, virgula(va), virgula(vb), com_sinal(dv), virgula(mv),
                                    virgula(sa, 2), virgula(sb, 2), com_sinal(ds, 2), virgula(ms, 2)])
 
-    arquivo_detalhado = treino.salvar(gravar_detalhes, os.path.join(pasta, "confirmacao_detalhada.csv"))
-    arquivo_resumo = treino.salvar(gravar_resumo_da_confirmacao, os.path.join(pasta, "confirmacao_resumo.csv"))
+    nome = "confirmacao" if tuple(variantes) == CONFIRMAR_VARIANTES else f"confirmacao_{antes}_{depois}"
+    arquivo_detalhado = treino.salvar(gravar_detalhes, os.path.join(pasta, f"{nome}_detalhada.csv"))
+    arquivo_resumo = treino.salvar(gravar_resumo_da_confirmacao, os.path.join(pasta, f"{nome}_resumo.csv"))
 
     print(f"\nTerminou em {formatar_duracao(time.perf_counter() - inicio)}.")
     print(f"Vitórias do Q-learning (%), média dos {len(SORTEIOS)} sorteios de cada variante:")
@@ -485,10 +493,11 @@ def main():
     argumentos = sys.argv[1:]
     if "--confirmar" in argumentos:
         outros = [argumento for argumento in argumentos if argumento not in ("--confirmar", "--teste")]
-        if outros:
-            print(f"--confirmar não aceita outros números ou opções ({' '.join(outros)}).")
+        numeros = [int(a) for a in outros if a.isdigit() and int(a) in EXPERIMENTOS["estados"].variantes]
+        if len(numeros) != len(outros) or len(numeros) not in (0, 2) or len(set(numeros)) != len(numeros):
+            print(f"--confirmar aceita só duas variantes do estado, por exemplo --confirmar 3 8 (veio: {' '.join(outros)}).")
             sys.exit(1)
-        confirmar("--teste" in argumentos)
+        confirmar("--teste" in argumentos, tuple(numeros) or CONFIRMAR_VARIANTES)
         return
     try:
         experimento, teste, numeros = ler_argumentos(argumentos)
@@ -497,8 +506,8 @@ def main():
         print("Uso: python comparar_treinos.py                 (todos os planos de treino)")
         print("     python comparar_treinos.py 2 4             (só os planos 2 e 4)")
         print("     python comparar_treinos.py --estados       (as versões do estado)")
-        print("     python comparar_treinos.py --estados 4     (só a variante 4 do estado)")
-        print("     python comparar_treinos.py --confirmar     (versão 2 x versão 3 em sementes novas)")
+        print("     python comparar_treinos.py --estados 8     (só a variante 8 do estado)")
+        print("     python comparar_treinos.py --confirmar 3 8 (variante 3 x variante 8 em sementes novas)")
         print("     python comparar_treinos.py --teste         (versão curta, para conferir que funciona)")
         sys.exit(1)
 

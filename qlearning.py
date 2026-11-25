@@ -7,7 +7,7 @@ para jogar, a interface e o simulador pedem a jogada ao ia.py, que consulta a ta
 Este arquivo usa só o motor (LogicaJogo) e a biblioteca padrão: não conhece a interface nem a busca.
 
     estado(motor, jogada)             estado resumido em que o agente enxerga uma jogada (a chave da tabela)
-    contexto_da_decisao(motor)        o que as versões 2 e 3 do estado calculam uma vez por decisão (auditoria projetada)
+    contexto_da_decisao(motor)        o que as versões 2 a 4 do estado calculam uma vez por decisão (auditoria projetada)
     acoes_disponiveis(motor)          o que o agente pode fazer: alocar em cada castelo, rerrolar ou passar
     obter_q(tabela, estado, acao)     valor Q guardado na tabela (0 se o par ainda não foi visitado)
     escolher_acao(...)                ε-guloso: sorteia uma ação (exploração) ou pega a de maior Q
@@ -59,6 +59,12 @@ O ESTADO RESUMIDO
                                   meus (pela cascata ou pelas medalhas de quem esvazia o estoque)
   Na comparação (python comparar_treinos.py --estados e --confirmar), a versão 3 empatou com a 2,
   então a tabela oficial continua na versão 2.
+
+  A versão 4 (VERSAO_ESTADO = 4), em teste, é a versão 2 com a fase em 5 faixas no lugar de 3: a parte
+  das tropas dos dois jogadores que já está no tabuleiro, em quintos (0-20% | 20-40% | 40-60% | 60-80% |
+  80-100%). São 5 x 7 x 3 x 3 x 3 x 3 = 2.835 estados de alocação, mais 15 de rerrolar e passar.
+  Não é por rodada porque o número de rodadas depende dos dados: na mesma rodada, uma partida pode
+  estar no meio e outra quase no fim. Ela é a variante 8 do comparar_treinos.py --estados.
   A versão fica gravada na tabela, e quem carrega uma tabela passa a usar a versão dela.
 
 AS AÇÕES
@@ -124,6 +130,7 @@ POTENCIAL_POR_PONTO = 1 / 20
 # contra o Alfa-Beta 2 a 6, e é a da tabela oficial.
 # 3 = a 2 com perdendo_3 e perdendo_4+ separados e os castelos que a cascata vira no lugar dos vizinhos
 # maiores. Foi testada (variante 4 do comparar_treinos.py --estados) e empatou com a 2.
+# 4 = a 2 com a fase em 5 faixas (quintos das tropas já colocadas) no lugar de 3 (variante 8, em teste).
 VERSAO_ESTADO = 2
 LIMITE_PLACAR = 5   # versão 2: saldo projetado a partir do qual o agente está "a_frente" (ou "atras", se negativo)
 
@@ -157,12 +164,22 @@ CASCATAS = ("0", "1", "2+")
 CAMPOS_DO_ESTADO_V3 = ("fase", "situacao do castelo-alvo na auditoria", "valor do castelo", "tropas da jogada",
                        "castelos que a cascata vira", "corrida para terminar")
 
+# Versão 4 (teste): a versão 2 com a fase em 5 faixas (quintos das tropas já colocadas no tabuleiro)
+FASES_V4 = ("0-20%", "20-40%", "40-60%", "60-80%", "80-100%")
+CAMPOS_DO_ESTADO_V4 = ("fase (quintos das tropas já colocadas)", "situacao do castelo-alvo na auditoria",
+                       "valor do castelo", "tropas da jogada", "vizinhos maiores", "corrida para terminar")
+
 
 def fase_da_partida(motor):
-    """Início, meio ou fim, pela parte das tropas dos dois jogadores que já está no tabuleiro (terços)."""
+    """
+    Início, meio ou fim, pela parte das tropas dos dois jogadores que já está no tabuleiro (terços).
+    Na versão 4, a mesma medida em 5 faixas (quintos): 0-20%, 20-40%, 40-60%, 60-80% e 80-100%.
+    """
     no_tabuleiro = sum(castelo.tropas[1] + castelo.tropas[2] for castelo in motor.castelos.values())
     no_estoque = motor.jogadores[1].tropas + motor.jogadores[2].tropas
     total = no_tabuleiro + no_estoque
+    if VERSAO_ESTADO == 4:
+        return FASES_V4[min(len(FASES_V4) - 1, len(FASES_V4) * no_tabuleiro // total)]
     if 3 * no_tabuleiro < total:
         return FASES[0]
     if 3 * no_tabuleiro < 2 * total:
@@ -204,7 +221,7 @@ ContextoDaDecisao = namedtuple("ContextoDaDecisao", "na_auditoria desempate_meu 
 
 def contexto_da_decisao(motor):
     """
-    O que as versões 2 e 3 do estado precisam saber da posição. Vale para todas as jogadas possíveis da
+    O que as versões 2 a 4 do estado precisam saber da posição. Vale para todas as jogadas possíveis da
     decisão, então é calculado uma vez só. Roda a auditoria numa cópia, como o placar_projetado()
     do motor, anotando as tropas de cada castelo no momento em que ele é auditado (já com as tropas
     que a cascata dos castelos menores trouxe).
@@ -331,7 +348,8 @@ def estado(motor, jogada, contexto=None):
               rerrolar e passar: "fase|placar geral".
     Versão 3, alocação: como a 2, com perdendo_3 e perdendo_4+ separados e os castelos que a cascata
               vira no lugar dos vizinhos maiores; rerrolar e passar: como na versão 2.
-    :param contexto: Nas versões 2 e 3: o contexto_da_decisao() da posição, calculado uma vez para
+    Versão 4: como a 2, com a fase em 5 faixas (0-20% ... 80-100% das tropas colocadas).
+    :param contexto: Nas versões 2 a 4: o contexto_da_decisao() da posição, calculado uma vez para
                      todas as jogadas. Sem informar, é calculado aqui.
     """
     fase = fase_da_partida(motor)
@@ -344,7 +362,7 @@ def estado(motor, jogada, contexto=None):
     castelo = motor.castelos[id_castelo]
     if VERSAO_ESTADO == 1:
         situacao = situacao_do_castelo(castelo, motor.id_jogador_atual)
-    elif VERSAO_ESTADO == 2:
+    elif VERSAO_ESTADO in (2, 4):
         situacao = situacao_na_auditoria(contexto, id_castelo)
     else:
         situacao = situacao_na_auditoria_v3(contexto, id_castelo)
@@ -515,7 +533,7 @@ def parametros():
 
 def campos_do_estado():
     """As características que formam a chave do estado, na versão em uso."""
-    return {1: CAMPOS_DO_ESTADO, 2: CAMPOS_DO_ESTADO_V2}.get(VERSAO_ESTADO, CAMPOS_DO_ESTADO_V3)
+    return {1: CAMPOS_DO_ESTADO, 2: CAMPOS_DO_ESTADO_V2, 3: CAMPOS_DO_ESTADO_V3, 4: CAMPOS_DO_ESTADO_V4}[VERSAO_ESTADO]
 
 
 def _ordem_do_estado(chave):
@@ -530,7 +548,7 @@ def _ordem_do_estado(chave):
     else:                   # versão 1
         caracteristicas = (SITUACOES, VALORES, TROPAS, VIZINHOS)
     try:
-        posicoes = [FASES.index(partes[0])]
+        posicoes = [(FASES_V4 if VERSAO_ESTADO == 4 else FASES).index(partes[0])]
         for parte, opcoes in zip(partes[1:], caracteristicas):
             posicoes.append(opcoes.index(parte))
     except ValueError:
@@ -577,7 +595,7 @@ def carregar_tabela(arquivo=ARQUIVO_TABELA):
 def versao_do_estado(dados, arquivo=ARQUIVO_TABELA):
     """A versão do estado com que a tabela foi treinada (1 se o arquivo não disser)."""
     versao = (dados.get("parametros") or {}).get("versao_estado", 1)
-    if versao not in (1, 2, 3):
+    if versao not in (1, 2, 3, 4):
         raise ValueError(f"'{arquivo}' usa uma versão do estado que este programa não conhece ({versao}).")
     return versao
 
